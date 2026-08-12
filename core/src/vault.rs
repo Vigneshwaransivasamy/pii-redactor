@@ -15,7 +15,36 @@ impl Vault {
     }
     pub fn from_json(s: &str) -> Self {
         let map: std::collections::BTreeMap<String, String> = serde_json::from_str(s).unwrap_or_default();
-        let mut v = Vault::new(); for (t, val) in map { v.forward.push((t, val)); } v
+        let mut v = Vault::new();
+        for (t, val) in map {
+            if let Some((label, index)) = Self::counter_from_token(&t) {
+                let counter = v.counters.entry(label).or_insert(0);
+                *counter = (*counter).max(index);
+            }
+            v.forward.push((t, val));
+        }
+        v
+    }
+    fn counter_from_token(token: &str) -> Option<(&'static str, u32)> {
+        let body = token.strip_prefix('[')?.strip_suffix(']')?;
+        let (label, index) = body.rsplit_once('_')?;
+        let index = index.parse::<u32>().ok()?;
+        for kind in [
+            PiiKind::CreditCard,
+            PiiKind::Ssn,
+            PiiKind::Email,
+            PiiKind::Phone,
+            PiiKind::Ipv4,
+            PiiKind::Ipv6,
+            PiiKind::Secret,
+            PiiKind::Iban,
+            PiiKind::Mac,
+        ] {
+            if kind.label() == label {
+                return Some((kind.label(), index));
+            }
+        }
+        None
     }
     pub fn lookup_all(&self) -> Vec<(String, String)> { self.forward.clone() }
 }
