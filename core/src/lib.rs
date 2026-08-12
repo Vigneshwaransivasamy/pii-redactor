@@ -1,6 +1,7 @@
-mod kind; mod detector;
+pub mod kind; pub mod detector;
 pub mod detectors;
 pub mod validation;
+pub mod vault; pub mod policy; pub mod resolve;
 pub use kind::PiiKind; pub use detector::{Match, Detector};
 use wasm_bindgen::prelude::*;
 
