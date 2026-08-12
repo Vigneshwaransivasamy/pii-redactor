@@ -1,4 +1,5 @@
 mod kind; mod detector;
+pub mod validation;
 pub use kind::PiiKind; pub use detector::{Match, Detector};
 use wasm_bindgen::prelude::*;
 
