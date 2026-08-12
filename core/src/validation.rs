@@ -23,12 +23,12 @@ pub fn iban_mod97(s: &str) -> bool {
 
 pub fn ipv4_octets(s: &str) -> bool {
     let parts: Vec<&str> = s.split('.').collect();
-    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u32>().map(|n| n <= 255).unwrap_or(false))
+    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u32>().map(|n| n <= 255).unwrap_or(false))
 }
 
 pub fn shannon_entropy(s: &str) -> f64 {
     if s.is_empty() { return 0.0; }
-    let mut counts = std::collections::HashMap::new();
+    let mut counts = std::collections::BTreeMap::new();
     for c in s.chars() { *counts.entry(c).or_insert(0u32) += 1; }
     let len = s.chars().count() as f64;
     -counts.values().map(|&c| { let p = c as f64 / len; p * p.log2() }).sum::<f64>()
