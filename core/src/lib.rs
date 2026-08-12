@@ -2,11 +2,9 @@ mod kind; mod detector;
 pub use kind::PiiKind; pub use detector::{Match, Detector};
 use wasm_bindgen::prelude::*;
 
-fn escape(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
-
 #[wasm_bindgen]
 pub fn redact(text: &str, _policy_json: &str) -> String {
-    format!("{{\"redacted_text\":\"{}\",\"vault_json\":\"{{}}\",\"stats_json\":\"{{}}\"}}", escape(text))
+    serde_json::json!({ "redacted_text": text, "vault_json": "{}", "stats_json": "{}" }).to_string()
 }
 
 #[wasm_bindgen]
