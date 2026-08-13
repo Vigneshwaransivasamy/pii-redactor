@@ -176,15 +176,35 @@ async function streamRestoredSse(response: Response, res: ServerResponse, redact
     if (restored) res.write(restored);
   }
 
-  const finalText = decoder.decode() + restorer.finish();
+  const finalDecoded = decoder.decode();
+  const finalText = (finalDecoded ? restorer.push(finalDecoded) : "") + restorer.finish();
   if (finalText) res.write(finalText);
   res.end();
 }
 
+export function createTokenRestorer(restore: (text: string) => string) {
+  let tokenTail = "";
+
+  return {
+    push(chunk: string): string {
+      const combined = tokenTail + chunk;
+      const split = splitPartialTokenTail(combined);
+      tokenTail = split.tail;
+      return restore(split.safe);
+    },
+    finish(): string {
+      if (!tokenTail) return "";
+      const text = restore(tokenTail);
+      tokenTail = "";
+      return text;
+    },
+  };
+}
+
 function createSseRestorer(redactor: Redactor, sessionId: string) {
   let eventBuffer = "";
-  let tokenTail = "";
   let lastTextIndex = 0;
+  const tokenRestorer = createTokenRestorer((text) => redactor.restoreOutbound(sessionId, text));
 
   return {
     push(chunk: string): string {
@@ -243,16 +263,12 @@ function createSseRestorer(redactor: Redactor, sessionId: string) {
   }
 
   function restoreTextDelta(text: string): string {
-    const combined = tokenTail + text;
-    const split = splitPartialTokenTail(combined);
-    tokenTail = split.tail;
-    return redactor.restoreOutbound(sessionId, split.safe);
+    return tokenRestorer.push(text);
   }
 
   function flushTail(): string {
-    if (!tokenTail) return "";
-    const text = redactor.restoreOutbound(sessionId, tokenTail);
-    tokenTail = "";
+    const text = tokenRestorer.finish();
+    if (!text) return "";
     return `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: lastTextIndex, delta: { type: "text_delta", text } })}\n\n`;
   }
 }
