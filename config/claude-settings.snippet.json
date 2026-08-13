@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd <PII_REDACTOR_DIR> && node adapters/claude-code/guard-hook/guard.js"
+            "command": "node <PII_REDACTOR_DIR>/adapters/claude-code/guard-hook/guard.ts"
           }
         ]
       }
