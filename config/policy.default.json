@@ -1,0 +1,1 @@
+{"enabled":["credit_card","ssn","email","phone","ipv4","ipv6","secret","iban","mac"],"token_style":"indexed","entropy_threshold":3.5}

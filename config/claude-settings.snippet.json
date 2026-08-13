@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd /Users/deiva/Documents/workspace/pii-redactor && node adapters/claude-code/guard-hook/guard.js"
+          }
+        ]
+      }
+    ]
+  }
+}
