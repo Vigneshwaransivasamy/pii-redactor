@@ -21,6 +21,19 @@ fn stats_counts_by_kind() {
 }
 
 #[test]
+fn email_tokens_are_minted_in_first_occurrence_order() {
+    let out: Value = serde_json::from_str(&redact("first a@b.com then c@d.com", r#"{"enabled":["email"]}"#, "{}")).unwrap();
+    assert_eq!(out["redacted_text"].as_str().unwrap(), "first [EMAIL_1] then [EMAIL_2]");
+}
+
+#[test]
+fn redaction_uses_policy_entropy_threshold_for_secrets() {
+    let input = "key sk-aaaaaaaaaaaaaaaaaaaa";
+    let out: Value = serde_json::from_str(&redact(input, r#"{"enabled":["secret"],"entropy_threshold":0.0}"#, "{}")).unwrap();
+    assert_eq!(out["redacted_text"].as_str().unwrap(), "key [SECRET_1]");
+}
+
+#[test]
 fn session_tokens_are_stable_across_prompts() {
     let policy = r#"{"enabled":["email"]}"#;
     // Prompt 1: mints [EMAIL_1] for a@b.com; capture returned session vault.
