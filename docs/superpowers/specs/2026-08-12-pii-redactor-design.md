@@ -73,12 +73,19 @@ pii-redactor/
 ### Core boundary contract (only two exported functions)
 
 ```
-redact(text: string, policy_json: string)
+redact(text: string, policy_json: string, prior_vault_json: string)
     -> { redacted_text: string, vault_json: string, stats_json: string }
+    // seeds from prior_vault_json (session vault) and continues minting;
+    // vault_json is the FULL updated session vault (superset of prior).
 
 restore(text: string, vault_json: string)
     -> restored_text: string
 ```
+
+Session-stable tokens: because `redact` is seeded with the prior session vault
+(`prior_vault_json`, `"{}"` on first call), a repeated value keeps its token and
+new values continue numbering — no cross-prompt collisions. The adapter stores the
+returned `vault_json` as the new session vault (replace, not merge).
 
 The core is a **pure library**: no I/O, no network, no ambient clock. Everything agent-specific
 lives in adapters. Consequence: the engine is testable with zero agent runtime, and a third
@@ -88,8 +95,9 @@ agent is just a new adapter.
 
 ## 4. Data Flow & Vault Lifecycle
 
-**Inbound (user → model):** `text → redact() → {redacted_text, vault, stats}`; persist vault;
-model receives only tokens (`[EMAIL_1]`, `[SSN_1]`, …).
+**Inbound (user → model):** `text → redact(text, policy, priorVault) → {redacted_text, vault, stats}`;
+store returned vault as the new session vault (replace); model receives only tokens
+(`[EMAIL_1]`, `[SSN_1]`, …).
 
 **Outbound (model → user):** `response → restore(response, vault) → real values shown to user`.
 

@@ -20,7 +20,7 @@
 - Deterministic: same input + policy → bit-for-bit identical output.
 - Performance: redaction < 2 ms typical prompt; WASM binary < 500 KB.
 - UTF-8 safe: never slice mid-codepoint; spans are byte offsets.
-- Implementation model for all worker subagents: `openai-codex/gpt-5.1-codex`.
+- Implementation model for all worker subagents: `openai-codex/gpt-5.5` (Codex ChatGPT plan does not expose `-codex` slugs).
 - Every code step is TDD: failing test → verify fail → minimal impl → verify pass → commit.
 
 ---
@@ -28,8 +28,11 @@
 ## Core Contract (referenced by all tasks)
 
 ```
-redact(text: string, policy_json: string)
+redact(text: string, policy_json: string, prior_vault_json: string)
     -> JSON string: { "redacted_text": string, "vault_json": string, "stats_json": string }
+    // seeds Vault::from_json(prior_vault_json) then continues minting;
+    // returned vault_json is the FULL updated session vault (superset of prior).
+    // First call passes prior_vault_json = "{}".
 
 restore(text: string, vault_json: string)
     -> restored_text: string
@@ -497,7 +500,10 @@ git add core && git commit -m "feat(core): add vault, policy parsing, overlap re
 
 **Interfaces:**
 - Consumes: `detectors::all`, `resolve::resolve`, `vault::Vault`, `policy::Policy`.
-- Produces: full `redact`/`restore` per Core Contract; output JSON via `serde_json`.
+- Produces: full `redact`/`restore` per Core Contract. `redact` takes three args
+  `(text, policy_json, prior_vault_json)`, seeds `Vault::from_json(prior_vault_json)`
+  and continues minting so tokens are session-stable; returns the FULL updated
+  `vault_json`. Output JSON via `serde_json`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -510,7 +516,7 @@ use serde_json::Value;
 fn redact_and_restore_roundtrip() {
     let policy = r#"{"enabled":["email","ipv4"]}"#;
     let input = "mail a@b.com from 10.0.0.5";
-    let out: Value = serde_json::from_str(&redact(input, policy)).unwrap();
+    let out: Value = serde_json::from_str(&redact(input, policy, "{}")).unwrap();
     let red = out["redacted_text"].as_str().unwrap();
     assert!(red.contains("[EMAIL_1]") && red.contains("[IP_1]"));
     assert!(!red.contains("a@b.com"));
@@ -520,9 +526,25 @@ fn redact_and_restore_roundtrip() {
 
 #[test]
 fn stats_counts_by_kind() {
-    let out: Value = serde_json::from_str(&redact("a@b.com c@d.com", r#"{"enabled":["email"]}"#)).unwrap();
+    let out: Value = serde_json::from_str(&redact("a@b.com c@d.com", r#"{"enabled":["email"]}"#, "{}")).unwrap();
     let stats: Value = serde_json::from_str(out["stats_json"].as_str().unwrap()).unwrap();
     assert_eq!(stats["email"], 2);
+}
+
+#[test]
+fn session_tokens_are_stable_across_prompts() {
+    let policy = r#"{"enabled":["email"]}"#;
+    // Prompt 1: mints [EMAIL_1] for a@b.com; capture returned session vault.
+    let o1: Value = serde_json::from_str(&redact("from a@b.com", policy, "{}")).unwrap();
+    let v1 = o1["vault_json"].as_str().unwrap();
+    // Prompt 2 seeds with v1: a NEW email must NOT reuse [EMAIL_1]; repeated email reuses it.
+    let o2: Value = serde_json::from_str(&redact("cc a@b.com and c@d.com", policy, v1)).unwrap();
+    let red2 = o2["redacted_text"].as_str().unwrap();
+    assert!(red2.contains("[EMAIL_1]"));            // a@b.com stable
+    assert!(red2.contains("[EMAIL_2]"));            // c@d.com new, no collision
+    // The returned vault restores BOTH values across the session.
+    let v2 = o2["vault_json"].as_str().unwrap();
+    assert_eq!(restore("x [EMAIL_1] y [EMAIL_2]", v2), "x a@b.com y c@d.com");
 }
 ```
 
@@ -535,7 +557,7 @@ fn roundtrip_identity_corpus() {
     let cases = ["ssn 123-45-6789", "card 4111 1111 1111 1111", "ip 192.168.1.1 mac 01:23:45:67:89:ab", "no pii here", "iban GB82WEST12345698765432"];
     let policy = r#"{"enabled":["credit_card","ssn","email","phone","ipv4","ipv6","secret","iban","mac"]}"#;
     for c in cases {
-        let out: Value = serde_json::from_str(&redact(c, policy)).unwrap();
+        let out: Value = serde_json::from_str(&redact(c, policy, "{}")).unwrap();
         let red = out["redacted_text"].as_str().unwrap();
         let vault = out["vault_json"].as_str().unwrap();
         assert_eq!(restore(red, vault), c, "roundtrip failed for {c}");
@@ -550,8 +572,8 @@ use pii_core::redact; use serde_json::Value;
 fn golden_multi_pii_deterministic() {
     let policy = r#"{"enabled":["email","ssn"]}"#;
     let input = "user a@b.com ssn 123-45-6789 and a@b.com again";
-    let r1: Value = serde_json::from_str(&redact(input, policy)).unwrap();
-    let r2: Value = serde_json::from_str(&redact(input, policy)).unwrap();
+    let r1: Value = serde_json::from_str(&redact(input, policy, "{}")).unwrap();
+    let r2: Value = serde_json::from_str(&redact(input, policy, "{}")).unwrap();
     assert_eq!(r1["redacted_text"], r2["redacted_text"]);
     // repeated email reuses same token
     let red = r1["redacted_text"].as_str().unwrap();
@@ -574,7 +596,7 @@ use crate::{policy::Policy, vault::Vault, resolve::resolve, detectors::all};
 use std::collections::BTreeMap;
 
 #[wasm_bindgen]
-pub fn redact(text: &str, policy_json: &str) -> String {
+pub fn redact(text: &str, policy_json: &str, prior_vault_json: &str) -> String {
     let policy = Policy::from_json(policy_json);
     let mut matches: Vec<Match> = Vec::new();
     for d in all() {
@@ -582,7 +604,8 @@ pub fn redact(text: &str, policy_json: &str) -> String {
         for m in d.find(text) { if d.validate(&m.value) { matches.push(m); } }
     }
     let resolved = resolve(matches);
-    let mut vault = Vault::new();
+    // Seed from the prior session vault so tokens stay stable and never collide.
+    let mut vault = Vault::from_json(prior_vault_json);
     let mut stats: BTreeMap<String, u32> = BTreeMap::new();
     // splice back-to-front to preserve byte offsets
     let mut redacted = text.to_string();
@@ -633,11 +656,11 @@ git add core && git commit -m "feat(core): implement full redact/restore pipelin
 - Test: `adapters/shared/test/vaultStore.test.ts`, `adapters/shared/test/redactor.test.ts`
 
 **Interfaces:**
-- Consumes: WASM `pkg/pii_core.js` exports `redact(text, policyJson): string`, `restore(text, vaultJson): string`.
+- Consumes: WASM `pkg/pii_core.js` exports `redact(text, policyJson, priorVaultJson): string`, `restore(text, vaultJson): string`.
 - Produces:
-  - `loadCore(): { redact: (t,p)=>string, restore: (t,v)=>string }`
-  - `VaultStore(baseDir?)` with `load(sessionId): string`, `save(sessionId, vaultJson): void`, `merge(existingJson, newJson): string`, `delete(sessionId): void`, `sweep(maxAgeMs): void` — files at `<base>/<sessionId>.json`, mode `0600`.
-  - `Redactor` with `redactInbound(sessionId, text, policyJson): { text, stats }` (merges vault into session store, fail-closed: throws on core error) and `restoreOutbound(sessionId, text): string` (never throws; returns input on error).
+  - `loadCore(): { redact: (t,p,prior)=>string, restore: (t,v)=>string }`
+  - `VaultStore(baseDir?)` with `load(sessionId): string`, `save(sessionId, vaultJson): void`, `delete(sessionId): void`, `sweep(maxAgeMs): void` — files at `<base>/<sessionId>.json`, mode `0600`. (No `merge`: the core seeds from the prior vault and returns the full updated vault, so the store just loads-then-replaces.)
+  - `Redactor` with `redactInbound(sessionId, text, policyJson): { text, stats }` (loads the prior session vault, passes it to `core.redact`, saves the returned FULL vault; fail-closed: throws on core error) and `restoreOutbound(sessionId, text): string` (never throws; returns input on error).
 
 - [ ] **Step 1: Write the failing tests** — `adapters/shared/test/vaultStore.test.ts`
 
@@ -658,11 +681,15 @@ describe("VaultStore", () => {
     expect(mode).toBe(0o600);
     expect(JSON.parse(s.load("sess1"))["[EMAIL_1]"]).toBe("a@b.com");
   });
-  it("merge keeps existing tokens", () => {
+  it("load returns \"{}\" for an unknown session", () => {
     const s = new VaultStore(dir);
-    const merged = s.merge(JSON.stringify({ "[EMAIL_1]": "a@b.com" }), JSON.stringify({ "[SSN_1]": "x" }));
-    const o = JSON.parse(merged);
-    expect(o["[EMAIL_1]"]).toBe("a@b.com"); expect(o["[SSN_1]"]).toBe("x");
+    expect(s.load("never-saved")).toBe("{}");
+  });
+  it("save replaces prior contents", () => {
+    const s = new VaultStore(dir);
+    s.save("s", JSON.stringify({ "[EMAIL_1]": "a@b.com" }));
+    s.save("s", JSON.stringify({ "[EMAIL_1]": "a@b.com", "[EMAIL_2]": "c@d.com" }));
+    expect(JSON.parse(s.load("s"))["[EMAIL_2]"]).toBe("c@d.com");
   });
   it("delete removes file", () => {
     const s = new VaultStore(dir); s.save("s", "{}"); s.delete("s");
@@ -677,8 +704,20 @@ import { describe, it, expect } from "vitest";
 import { Redactor } from "../src/redactor";
 import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
 
+// fakeCore mimics the 3-arg core: it SEEDS from priorVaultJson so repeated values
+// keep their token and new values continue numbering (session stability).
 const fakeCore = {
-  redact: (t: string) => JSON.stringify({ redacted_text: t.replace("a@b.com", "[EMAIL_1]"), vault_json: JSON.stringify({ "[EMAIL_1]": "a@b.com" }), stats_json: JSON.stringify({ email: 1 }) }),
+  redact: (t: string, _p: string, prior: string) => {
+    const vault: Record<string, string> = JSON.parse(prior || "{}");
+    const rev: Record<string, string> = {}; for (const k in vault) rev[vault[k]] = k;
+    let n = Object.keys(vault).length;
+    let text = t;
+    for (const m of t.match(/\S+@\S+\.\S+/g) ?? []) {
+      const tok = rev[m] ?? `[EMAIL_${++n}]`;
+      vault[tok] = m; rev[m] = tok; text = text.split(m).join(tok);
+    }
+    return JSON.stringify({ redacted_text: text, vault_json: JSON.stringify(vault), stats_json: "{}" });
+  },
   restore: (t: string, v: string) => { const m = JSON.parse(v); let o = t; for (const k in m) o = o.split(k).join(m[k]); return o; },
 };
 
@@ -689,6 +728,15 @@ describe("Redactor", () => {
     const { text } = r.redactInbound("s1", "hi a@b.com", "{}");
     expect(text).toBe("hi [EMAIL_1]");
     expect(r.restoreOutbound("s1", "reply [EMAIL_1]")).toBe("reply a@b.com");
+  });
+  it("tokens stay stable across prompts in a session (no collision)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "r-"));
+    const r = new Redactor(fakeCore as any, dir);
+    r.redactInbound("s1", "first a@b.com", "{}");
+    const { text } = r.redactInbound("s1", "again a@b.com plus c@d.com", "{}");
+    expect(text).toContain("[EMAIL_1]");   // a@b.com kept its token
+    expect(text).toContain("[EMAIL_2]");   // c@d.com is new, no collision
+    expect(r.restoreOutbound("s1", "[EMAIL_1] & [EMAIL_2]")).toBe("a@b.com & c@d.com");
   });
   it("fail-closed: throws when core.redact throws", () => {
     const dir = mkdtempSync(join(tmpdir(), "r-"));
@@ -715,7 +763,6 @@ export class VaultStore {
   private path(id: string) { return join(this.base, `${id}.json`); }
   load(id: string): string { try { return readFileSync(this.path(id), "utf8"); } catch { return "{}"; } }
   save(id: string, vaultJson: string): void { writeFileSync(this.path(id), vaultJson, { mode: 0o600 }); }
-  merge(a: string, b: string): string { return JSON.stringify({ ...JSON.parse(a || "{}"), ...JSON.parse(b || "{}") }); }
   delete(id: string): void { try { rmSync(this.path(id)); } catch {} }
   sweep(maxAgeMs: number): void {
     const now = Date.now();
@@ -727,14 +774,14 @@ export class VaultStore {
 `adapters/shared/src/redactor.ts`:
 ```ts
 import { VaultStore } from "./vaultStore";
-type Core = { redact: (t: string, p: string) => string; restore: (t: string, v: string) => string };
+type Core = { redact: (t: string, p: string, prior: string) => string; restore: (t: string, v: string) => string };
 export class Redactor {
   private store: VaultStore;
   constructor(private core: Core, baseDir: string) { this.store = new VaultStore(baseDir); }
   redactInbound(sessionId: string, text: string, policyJson: string): { text: string; stats: Record<string, number> } {
-    const out = JSON.parse(this.core.redact(text, policyJson)); // throws → caller fail-closes
-    const merged = this.store.merge(this.store.load(sessionId), out.vault_json);
-    this.store.save(sessionId, merged);
+    const prior = this.store.load(sessionId);                       // "{}" if none
+    const out = JSON.parse(this.core.redact(text, policyJson, prior)); // throws → caller fail-closes
+    this.store.save(sessionId, out.vault_json);                     // replace with full updated vault
     return { text: out.redacted_text, stats: JSON.parse(out.stats_json) };
   }
   restoreOutbound(sessionId: string, text: string): string {
@@ -751,7 +798,10 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 export function loadCore() {
   const wasm = require("../../../pkg/pii_core.js");
-  return { redact: (t: string, p: string) => wasm.redact(t, p), restore: (t: string, v: string) => wasm.restore(t, v) };
+  return {
+    redact: (t: string, p: string, prior: string) => wasm.redact(t, p, prior),
+    restore: (t: string, v: string) => wasm.restore(t, v),
+  };
 }
 ```
 
@@ -890,7 +940,11 @@ import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; import 
 import { Redactor } from "../../../shared/src/redactor";
 
 const fakeCore = {
-  redact: (t: string) => JSON.stringify({ redacted_text: t.replace("a@b.com", "[EMAIL_1]"), vault_json: JSON.stringify({ "[EMAIL_1]": "a@b.com" }), stats_json: "{}" }),
+  redact: (t: string, _p: string, prior: string) => {
+    const vault: Record<string, string> = JSON.parse(prior || "{}");
+    vault["[EMAIL_1]"] = "a@b.com";
+    return JSON.stringify({ redacted_text: t.replace("a@b.com", "[EMAIL_1]"), vault_json: JSON.stringify(vault), stats_json: "{}" });
+  },
   restore: (t: string, v: string) => { const m = JSON.parse(v); let o = t; for (const k in m) o = o.split(k).join(m[k]); return o; },
 };
 
@@ -974,7 +1028,7 @@ git add adapters/claude-code/proxy && git commit -m "feat(cc-proxy): redact requ
 ```ts
 import { describe, it, expect } from "vitest";
 import { evaluate } from "../guard";
-const core = { redact: (t: string) => JSON.stringify({ redacted_text: t.replace("a@b.com","[EMAIL_1]"), vault_json: "{}", stats_json: t.includes("a@b.com") ? JSON.stringify({email:1}) : "{}" }), restore: (t: string) => t };
+const core = { redact: (t: string, _p: string, _prior: string) => JSON.stringify({ redacted_text: t.replace("a@b.com","[EMAIL_1]"), vault_json: "{}", stats_json: t.includes("a@b.com") ? JSON.stringify({email:1}) : "{}" }), restore: (t: string) => t };
 
 describe("guard", () => {
   it("blocks when PII present, with redacted preview", () => {
@@ -997,10 +1051,11 @@ Expected: FAIL.
 
 ```ts
 const POLICY = process.env.PII_POLICY ?? JSON.stringify({ enabled: ["credit_card","ssn","email","phone","ipv4","ipv6","secret","iban","mac"] });
-type Core = { redact: (t: string, p: string) => string };
+type Core = { redact: (t: string, p: string, prior: string) => string };
 export function evaluate(core: Core, stdinJson: string): { block: boolean; message?: string; redacted?: string } {
   const { prompt } = JSON.parse(stdinJson);
-  const out = JSON.parse(core.redact(prompt, POLICY));
+  // Guard only detects (no restore), so it never carries session state: prior vault = "{}".
+  const out = JSON.parse(core.redact(prompt, POLICY, "{}"));
   const stats = JSON.parse(out.stats_json);
   const count = Object.values(stats).reduce((a: number, b: any) => a + (b as number), 0);
   if (count > 0) return { block: true, redacted: out.redacted_text, message: `Prompt contains PII (${count}). Redacted version:\n${out.redacted_text}` };
