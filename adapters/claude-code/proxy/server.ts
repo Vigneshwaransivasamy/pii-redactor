@@ -1,13 +1,13 @@
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { loadCore } from "../../shared/src/core";
+import { Redactor } from "../../shared/src/redactor";
 
 const POLICY = process.env.PII_POLICY ?? JSON.stringify({ enabled: ["credit_card","ssn","email","phone","ipv4","ipv6","secret","iban","mac"] });
 const DEFAULT_UPSTREAM_BASE_URL = "https://api.anthropic.com";
-const DEFAULT_VAULT_DIR = join(homedir(), ".pii-redactor", "claude-code-proxy-vaults");
+const DEFAULT_VAULT_DIR = join(homedir(), ".pii-redactor", "vaults");
 const STREAM_MARKER = Symbol("cc-proxy-stream");
 
 type Upstream = (body: any) => Promise<any>;
@@ -15,105 +15,12 @@ type StreamResult = {
   [STREAM_MARKER]: true;
   response: Response;
 };
-type Core = {
-  redact: (t: string, p: string, prior: string) => string;
-  restore: (t: string, v: string) => string;
-};
-type Redactor = {
-  redactInbound(sessionId: string, text: string, policyJson: string): { text: string; stats: Record<string, number> };
-  restoreOutbound(sessionId: string, text: string): string;
-  sweep(maxAgeMs?: number): void;
-};
-
-const require = createRequire(import.meta.url);
-
-class VaultStore {
-  private base: string;
-
-  constructor(base: string) {
-    this.base = base;
-    mkdirSync(base, { recursive: true, mode: 0o700 });
-    chmodSync(base, 0o700);
-  }
-
-  private path(id: string) {
-    return join(this.base, `${id}.json`);
-  }
-
-  load(id: string): string {
-    try {
-      return readFileSync(this.path(id), "utf8");
-    } catch {
-      return "{}";
-    }
-  }
-
-  save(id: string, vaultJson: string): void {
-    const path = this.path(id);
-    writeFileSync(path, vaultJson, { mode: 0o600 });
-    chmodSync(path, 0o600);
-  }
-
-  sweep(maxAgeMs: number): void {
-    const now = Date.now();
-    for (const f of readdirSync(this.base)) {
-      const p = join(this.base, f);
-      try {
-        if (now - statSync(p).mtimeMs > maxAgeMs) rmSync(p);
-      } catch {}
-    }
-  }
-}
-
-class RuntimeRedactor implements Redactor {
-  private core: Core;
-  private store: VaultStore;
-
-  constructor(core: Core, baseDir: string) {
-    this.core = core;
-    this.store = new VaultStore(baseDir);
-  }
-
-  redactInbound(sessionId: string, text: string, policyJson: string): { text: string; stats: Record<string, number> } {
-    const prior = this.store.load(sessionId);
-    const out = JSON.parse(this.core.redact(text, policyJson, prior));
-    this.store.save(sessionId, out.vault_json);
-    return { text: out.redacted_text, stats: JSON.parse(out.stats_json) };
-  }
-
-  restoreOutbound(sessionId: string, text: string): string {
-    try {
-      return this.core.restore(text, this.store.load(sessionId));
-    } catch {
-      return text;
-    }
-  }
-
-  sweep(maxAgeMs = 24 * 3600 * 1000): void {
-    this.store.sweep(maxAgeMs);
-  }
-}
-
-function loadCore() {
-  const wasm = require("../../../pkg/pii_core.js");
-  return {
-    redact: (t: string, p: string, prior: string) => wasm.redact(t, p, prior),
-    restore: (t: string, v: string) => wasm.restore(t, v),
-  };
-}
-
 export function createProxyHandler(redactor: Redactor, upstream: Upstream) {
   return async function handle(body: any): Promise<any> {
     const sessionId = body?.metadata?.user_id ?? "cc-default";
     for (const msg of body.messages ?? []) {
       if (msg.role !== "user") continue;
-      if (typeof msg.content === "string") {
-        msg.content = redactor.redactInbound(sessionId, msg.content, POLICY).text;
-      } else if (Array.isArray(msg.content)) {
-        for (const block of msg.content) {
-          if (block.type === "text") block.text = redactor.redactInbound(sessionId, block.text, POLICY).text;
-        }
-      }
+      redactUserContent(msg, sessionId, redactor);
     }
 
     const resp = await upstream(body);
@@ -124,8 +31,44 @@ export function createProxyHandler(redactor: Redactor, upstream: Upstream) {
   };
 }
 
+function redactUserContent(msg: any, sessionId: string, redactor: Redactor): void {
+  if (typeof msg.content === "string") {
+    msg.content = redactText(msg.content, sessionId, redactor);
+    return;
+  }
+
+  if (!Array.isArray(msg.content)) return;
+
+  for (const block of msg.content) {
+    if (block?.type === "text" && typeof block.text === "string") {
+      block.text = redactText(block.text, sessionId, redactor);
+    } else if (block?.type === "tool_result") {
+      redactToolResultContent(block, sessionId, redactor);
+    }
+  }
+}
+
+function redactToolResultContent(block: any, sessionId: string, redactor: Redactor): void {
+  if (typeof block.content === "string") {
+    block.content = redactText(block.content, sessionId, redactor);
+    return;
+  }
+
+  if (!Array.isArray(block.content)) return;
+
+  for (const element of block.content) {
+    if (element?.type === "text" && typeof element.text === "string") {
+      element.text = redactText(element.text, sessionId, redactor);
+    }
+  }
+}
+
+function redactText(text: string, sessionId: string, redactor: Redactor): string {
+  return redactor.redactInbound(sessionId, text, POLICY).text;
+}
+
 export function startServer(port: number) {
-  const redactor = new RuntimeRedactor(loadCore(), process.env.PII_VAULT_DIR ?? DEFAULT_VAULT_DIR);
+  const redactor = new Redactor(loadCore(), process.env.PII_VAULT_DIR ?? DEFAULT_VAULT_DIR);
   redactor.sweep();
 
   const server = createServer(async (req, res) => {
@@ -290,8 +233,7 @@ export function createTokenRestorer(restore: (text: string) => string) {
 
 function createSseRestorer(redactor: Redactor, sessionId: string) {
   let eventBuffer = "";
-  let lastTextIndex = 0;
-  const tokenRestorer = createTokenRestorer((text) => redactor.restoreOutbound(sessionId, text));
+  const eventRestorer = createSseEventRestorer((text) => redactor.restoreOutbound(sessionId, text));
 
   return {
     push(chunk: string): string {
@@ -302,62 +244,82 @@ function createSseRestorer(redactor: Redactor, sessionId: string) {
         if (!sep?.index && sep?.index !== 0) break;
         const rawEvent = eventBuffer.slice(0, sep.index);
         eventBuffer = eventBuffer.slice(sep.index + sep[0].length);
-        out += processSseEvent(rawEvent);
+        out += eventRestorer.process(rawEvent);
       }
       return out;
     },
     finish(): string {
       let out = "";
       if (eventBuffer) {
-        out += processSseEvent(eventBuffer);
+        out += eventRestorer.process(eventBuffer);
         eventBuffer = "";
       }
-      out += flushTail();
+      out += eventRestorer.finish();
       return out;
     },
   };
+}
 
-  function processSseEvent(rawEvent: string): string {
-    const lines = rawEvent.split(/\r?\n/);
-    const dataLines: string[] = [];
-    const dataIndexes: number[] = [];
+export function restoreSseStream(rawEvents: string[], restore: (text: string) => string): string[] {
+  const eventRestorer = createSseEventRestorer(restore);
+  const out = rawEvents.map((rawEvent) => eventRestorer.process(stripTrailingEventSeparator(rawEvent)));
+  const finalText = eventRestorer.finish();
+  if (finalText) out.push(finalText);
+  return out;
+}
 
-    for (let i = 0; i < lines.length; i++) {
-      if (!lines[i].startsWith("data:")) continue;
-      dataIndexes.push(i);
-      dataLines.push(lines[i].slice(5).replace(/^ /, ""));
-    }
+function createSseEventRestorer(restore: (text: string) => string) {
+  let lastTextIndex = 0;
+  const tokenRestorer = createTokenRestorer(restore);
 
-    if (dataLines.length === 0) return `${rawEvent}\n\n`;
+  return {
+    process(rawEvent: string): string {
+      const lines = rawEvent.split(/\r?\n/);
+      const dataLines: string[] = [];
+      const dataIndexes: number[] = [];
 
-    const data = dataLines.join("\n");
-    if (data.trim() === "[DONE]") return flushTail() + `${rawEvent}\n\n`;
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i].startsWith("data:")) continue;
+        dataIndexes.push(i);
+        dataLines.push(lines[i].slice(5).replace(/^ /, ""));
+      }
 
-    let parsed: any;
-    try {
-      parsed = JSON.parse(data);
-    } catch {
-      return flushTail() + `${rawEvent}\n\n`;
-    }
+      if (dataLines.length === 0) return `${rawEvent}\n\n`;
 
-    if (parsed?.type === "content_block_delta" && parsed?.delta?.type === "text_delta" && typeof parsed.delta.text === "string") {
-      lastTextIndex = typeof parsed.index === "number" ? parsed.index : lastTextIndex;
-      parsed.delta.text = restoreTextDelta(parsed.delta.text);
-      return replaceData(lines, dataIndexes, JSON.stringify(parsed));
-    }
+      const data = dataLines.join("\n");
+      if (data.trim() === "[DONE]") return flushTail() + `${rawEvent}\n\n`;
 
-    return flushTail() + `${rawEvent}\n\n`;
-  }
+      let parsed: any;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        return `${rawEvent}\n\n`;
+      }
 
-  function restoreTextDelta(text: string): string {
-    return tokenRestorer.push(text);
-  }
+      if (parsed?.type === "content_block_delta" && parsed?.delta?.type === "text_delta" && typeof parsed.delta.text === "string") {
+        lastTextIndex = typeof parsed.index === "number" ? parsed.index : lastTextIndex;
+        parsed.delta.text = tokenRestorer.push(parsed.delta.text);
+        return replaceData(lines, dataIndexes, JSON.stringify(parsed));
+      }
+
+      if (parsed?.type === "message_stop") return flushTail() + `${rawEvent}\n\n`;
+
+      return `${rawEvent}\n\n`;
+    },
+    finish(): string {
+      return flushTail();
+    },
+  };
 
   function flushTail(): string {
     const text = tokenRestorer.finish();
     if (!text) return "";
     return `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: lastTextIndex, delta: { type: "text_delta", text } })}\n\n`;
   }
+}
+
+function stripTrailingEventSeparator(rawEvent: string): string {
+  return rawEvent.replace(/\r?\n\r?\n$/, "");
 }
 
 function replaceData(lines: string[], dataIndexes: number[], data: string): string {

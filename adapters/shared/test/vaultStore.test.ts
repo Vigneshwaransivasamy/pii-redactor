@@ -1,10 +1,16 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { statSync, rmSync, mkdtempSync, utimesSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, statSync, rmSync, mkdtempSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os"; import { join } from "node:path";
 import { VaultStore } from "../src/vaultStore";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "vault-")); });
+
+function vaultPath(base: string, id: string): string {
+  const safe = createHash("sha256").update(id).digest("hex");
+  return join(base, `${safe}.json`);
+}
 
 describe("VaultStore", () => {
   it("creates the vault directory with 0700 perms", () => {
@@ -14,10 +20,23 @@ describe("VaultStore", () => {
     expect(mode).toBe(0o700);
   });
 
+  it("keeps malicious session ids inside the vault directory and round-trips", () => {
+    const base = join(dir, "nested", "vault");
+    const traversalTarget = join(base, "../../evil.json");
+    rmSync(traversalTarget, { force: true });
+    const s = new VaultStore(base);
+
+    s.save("../../evil", JSON.stringify({ "[EMAIL_1]": "a@b.com" }));
+
+    expect(readdirSync(base).length).toBe(1);
+    expect(existsSync(traversalTarget)).toBe(false);
+    expect(JSON.parse(s.load("../../evil"))["[EMAIL_1]"]).toBe("a@b.com");
+  });
+
   it("saves with 0600 perms and reloads", () => {
     const s = new VaultStore(dir);
     s.save("sess1", JSON.stringify({ "[EMAIL_1]": "a@b.com" }));
-    const mode = statSync(join(dir, "sess1.json")).mode & 0o777;
+    const mode = statSync(vaultPath(dir, "sess1")).mode & 0o777;
     expect(mode).toBe(0o600);
     expect(JSON.parse(s.load("sess1"))["[EMAIL_1]"]).toBe("a@b.com");
   });
@@ -33,16 +52,16 @@ describe("VaultStore", () => {
   });
   it("delete removes file", () => {
     const s = new VaultStore(dir); s.save("s", "{}"); s.delete("s");
-    expect(() => statSync(join(dir, "s.json"))).toThrow();
+    expect(() => statSync(vaultPath(dir, "s"))).toThrow();
   });
   it("sweep deletes vault files older than maxAge but keeps fresh ones", () => {
     const s = new VaultStore(dir);
     s.save("old", "{}");
     s.save("fresh", "{}");
     const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000);
-    utimesSync(join(dir, "old.json"), twoHoursAgo, twoHoursAgo);
+    utimesSync(vaultPath(dir, "old"), twoHoursAgo, twoHoursAgo);
     s.sweep(60 * 60 * 1000);
-    expect(() => statSync(join(dir, "old.json"))).toThrow();
-    expect(statSync(join(dir, "fresh.json")).isFile()).toBe(true);
+    expect(() => statSync(vaultPath(dir, "old"))).toThrow();
+    expect(statSync(vaultPath(dir, "fresh")).isFile()).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTokenRestorer } from "../server";
+import { createTokenRestorer, restoreSseStream } from "../server";
 
 const restoreMap: Record<string, string> = {
   "[EMAIL_1]": "a@b.com",
@@ -15,6 +15,23 @@ function createRestorer() {
     return restored;
   });
 }
+
+describe("restoreSseStream", () => {
+  it("restores a placeholder split across text deltas separated by ping without emitting it raw", () => {
+    const events = [
+      "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"[EMAIL_\"}}\n\n",
+      "event: ping\ndata: {\"type\":\"ping\"}\n\n",
+      "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"1]\"}}\n\n",
+      "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    ];
+
+    const out = restoreSseStream(events, (text) => text.replaceAll("[EMAIL_1]", "a@b.com")).join("");
+
+    expect(out).toContain("a@b.com");
+    expect(out).not.toContain("[EMAIL_1]");
+    expect(out).toContain("event: ping");
+  });
+});
 
 describe("createTokenRestorer", () => {
   it("restores a token arriving whole in one chunk", () => {

@@ -47,6 +47,25 @@ describe("proxy", () => {
     expect(resp.content[0].text).toBe("Your email a@b.com is noted");
   });
 
+  it("redacts tool_result string content before forwarding upstream", async () => {
+    const redactor = createRedactor();
+    let seenUpstream = "";
+    const upstream = async (body: any) => {
+      seenUpstream = JSON.stringify(body);
+      return { content: [] };
+    };
+    const handler = createProxyHandler(redactor, upstream);
+    const reqBody = {
+      metadata: { user_id: "u1" },
+      messages: [{ role: "user", content: [{ type: "tool_result", content: "tool returned a@b.com" }] }],
+    };
+
+    await handler(reqBody);
+
+    expect(seenUpstream).toContain("[EMAIL_1]");
+    expect(seenUpstream).not.toContain("a@b.com");
+  });
+
   it("redacts string content and restores multiple non-streaming response text blocks", async () => {
     const redactor = createRedactor();
     let seenUpstream = "";

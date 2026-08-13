@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -8,7 +9,8 @@ export class VaultStore {
   }
 
   private path(id: string) {
-    return join(this.base, `${id}.json`);
+    const safe = createHash("sha256").update(id).digest("hex");
+    return join(this.base, `${safe}.json`);
   }
 
   load(id: string): string {
