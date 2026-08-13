@@ -1,0 +1,1 @@
+{"name":"@pii-redactor/cc-proxy","type":"module","version":"0.1.0","scripts":{"test":"vitest run"},"devDependencies":{"@types/node":"^26.2.0","typescript":"^5","vitest":"^2"}}
