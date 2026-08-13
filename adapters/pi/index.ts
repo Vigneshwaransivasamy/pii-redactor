@@ -15,20 +15,20 @@ export default function (pi: any) {
   pi.on("session_start", async (_e: any, _ctx: any) => { redactor = new Redactor(makeCore(), BASE); redactor.sweep(); });
   pi.on("input", async (e: any, ctx: any) => {
     if (e.source === "extension") return { action: "continue" };
-    try { const { text } = redactor.redactInbound(ctx.sessionId, e.text, POLICY); return { action: "transform", text }; }
+    try { const { text } = redactor.redactInbound(ctx.sessionManager.getSessionId(), e.text, POLICY); return { action: "transform", text }; }
     catch { ctx.ui?.notify?.("PII redaction failed — prompt blocked", "error"); return { action: "handled" }; }
   });
   pi.on("message_end", async (e: any, ctx: any) => {
     if (e.message?.role !== "assistant") return;
     const content = e.message.content;
     const restored = typeof content === "string"
-      ? redactor.restoreOutbound(ctx.sessionId, content)
+      ? redactor.restoreOutbound(ctx.sessionManager.getSessionId(), content)
       : Array.isArray(content)
         ? content.map((block: any) => block?.type === "text" && typeof block.text === "string"
-          ? { ...block, text: redactor.restoreOutbound(ctx.sessionId, block.text) }
+          ? { ...block, text: redactor.restoreOutbound(ctx.sessionManager.getSessionId(), block.text) }
           : block)
         : content;
     return { message: { ...e.message, content: restored } };
   });
-  pi.on("session_shutdown", async (_e: any, ctx: any) => { redactor?.endSession(ctx.sessionId); });
+  pi.on("session_shutdown", async (_e: any, ctx: any) => { redactor?.endSession(ctx.sessionManager.getSessionId()); });
 }

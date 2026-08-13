@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
+if ! command -v wasm-pack >/dev/null 2>&1; then
+  command -v cargo >/dev/null 2>&1 || { echo "Rust toolchain required: https://rustup.rs" >&2; exit 1; }
+  echo "Installing wasm-pack..."
+  cargo install wasm-pack --locked
+fi
 echo "[1/4] Building WASM core..."
 ( cd "$REPO/core" && wasm-pack build --target nodejs --out-dir "$REPO/pkg" )
 echo "[2/4] Installing adapter deps..."
@@ -11,8 +16,8 @@ mkdir -p "$EXT_DIR"
 if [ -e "$EXT_DIR/pii-redactor" ] && [ ! -L "$EXT_DIR/pii-redactor" ]; then
   rm -rf "$EXT_DIR/pii-redactor"
 fi
-ln -sfn "$REPO/adapters/pi" "$EXT_DIR/pii-redactor"
-echo "  Linked $EXT_DIR/pii-redactor -> $REPO/adapters/pi"
+ln -sfn "$REPO" "$EXT_DIR/pii-redactor"
+echo "  Linked $EXT_DIR/pii-redactor -> $REPO"
 echo "  Keep this checkout in place for the extension to work; re-running install re-points the symlink."
 echo "[4/4] Claude Code setup:"
 echo "  Proxy (seamless):  node adapters/claude-code/proxy/server.ts    (starts proxy on 127.0.0.1:8788; override with PII_PROXY_PORT)"

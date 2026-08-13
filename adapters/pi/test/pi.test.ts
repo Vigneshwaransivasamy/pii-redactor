@@ -11,7 +11,7 @@ function harness() {
 describe("pi extension", () => {
   it("transforms input (redacts) and restores assistant message", async () => {
     const { handlers } = harness();
-    const ctx = { sessionId: "s1", ui: { notify: vi.fn() } };
+    const ctx = { sessionManager: { getSessionId: () => "s1" }, ui: { notify: vi.fn() } };
     await handlers["session_start"]({ sessionId: "s1" }, ctx);
     const t = await handlers["input"]({ text: "mail a@b.com", source: "interactive" }, ctx);
     expect(t.action).toBe("transform");
@@ -21,7 +21,7 @@ describe("pi extension", () => {
   });
   it("restores assistant text blocks in structured message content", async () => {
     const { handlers } = harness();
-    const ctx = { sessionId: "s-array", ui: { notify: vi.fn() } };
+    const ctx = { sessionManager: { getSessionId: () => "s-array" }, ui: { notify: vi.fn() } };
     await handlers["session_start"]({ sessionId: "s-array" }, ctx);
     const t = await handlers["input"]({ text: "mail a@b.com", source: "interactive" }, ctx);
     expect(t.text).toContain("[EMAIL_1]");
@@ -36,7 +36,7 @@ describe("pi extension", () => {
     // covered by injecting a throwing core in implementation via env flag PII_TEST_FAIL=1
     process.env.PII_TEST_FAIL = "1";
     const { handlers } = harness();
-    const ctx = { sessionId: "s2", ui: { notify: vi.fn() } };
+    const ctx = { sessionManager: { getSessionId: () => "s2" }, ui: { notify: vi.fn() } };
     await handlers["session_start"]({ sessionId: "s2" }, ctx);
     const t = await handlers["input"]({ text: "mail a@b.com", source: "interactive" }, ctx);
     expect(t.action).toBe("handled"); // blocked, not sent
