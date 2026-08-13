@@ -1,0 +1,3 @@
+{ "name": "@pii-redactor/shared", "type": "module", "version": "0.1.0",
+  "scripts": { "test": "vitest run" },
+  "devDependencies": { "vitest": "^2", "typescript": "^5" } }
