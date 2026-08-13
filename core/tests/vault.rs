@@ -1,7 +1,7 @@
 use pii_core::vault::Vault;
 use pii_core::resolve::resolve;
-use pii_core::detector::Match;
-use pii_core::kind::PiiKind;
+use pii_core::Match;
+use pii_core::PiiKind;
 use pii_core::policy::Policy;
 
 #[test]
