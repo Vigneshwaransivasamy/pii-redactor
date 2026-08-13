@@ -45,11 +45,11 @@ The installer is idempotent for repeated local setup. It:
 For seamless redaction/restoration, run the local proxy and point Claude Code at it:
 
 ```bash
+node adapters/claude-code/proxy/server.ts   # starts the local proxy on 127.0.0.1
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8788
-# then start the proxy for this checkout, for example from adapters/claude-code/proxy
 ```
 
-If you are not using the proxy, add the guard fallback from `config/claude-settings.snippet.json` to your Claude Code settings. The snippet wires a `hooks.UserPromptSubmit` command that invokes the guard hook.
+If you are not using the proxy, add the guard fallback from `config/claude-settings.snippet.json` to your Claude Code settings. The snippet wires a `hooks.UserPromptSubmit` command that invokes the guard hook. Replace the snippet's `<PII_REDACTOR_DIR>` placeholder with the absolute path to your pii-redactor checkout before using the guard-hook fallback.
 
 ## Development checks
 

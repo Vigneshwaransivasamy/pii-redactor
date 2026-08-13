@@ -1,4 +1,5 @@
 {
+  "_comment": "Replace <PII_REDACTOR_DIR> with the absolute path to your pii-redactor checkout before using this snippet.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -6,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd /Users/deiva/Documents/workspace/pii-redactor && node adapters/claude-code/guard-hook/guard.js"
+            "command": "cd <PII_REDACTOR_DIR> && node adapters/claude-code/guard-hook/guard.js"
           }
         ]
       }
