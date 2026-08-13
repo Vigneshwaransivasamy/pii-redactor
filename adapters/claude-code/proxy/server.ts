@@ -1,8 +1,9 @@
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Redactor } from "../../shared/src/redactor";
-import { loadCore } from "../../shared/src/core";
+import { pathToFileURL } from "node:url";
 
 const POLICY = process.env.PII_POLICY ?? JSON.stringify({ enabled: ["credit_card","ssn","email","phone","ipv4","ipv6","secret","iban","mac"] });
 const DEFAULT_UPSTREAM_BASE_URL = "https://api.anthropic.com";
@@ -14,6 +15,92 @@ type StreamResult = {
   [STREAM_MARKER]: true;
   response: Response;
 };
+type Core = {
+  redact: (t: string, p: string, prior: string) => string;
+  restore: (t: string, v: string) => string;
+};
+type Redactor = {
+  redactInbound(sessionId: string, text: string, policyJson: string): { text: string; stats: Record<string, number> };
+  restoreOutbound(sessionId: string, text: string): string;
+  sweep(maxAgeMs?: number): void;
+};
+
+const require = createRequire(import.meta.url);
+
+class VaultStore {
+  private base: string;
+
+  constructor(base: string) {
+    this.base = base;
+    mkdirSync(base, { recursive: true, mode: 0o700 });
+    chmodSync(base, 0o700);
+  }
+
+  private path(id: string) {
+    return join(this.base, `${id}.json`);
+  }
+
+  load(id: string): string {
+    try {
+      return readFileSync(this.path(id), "utf8");
+    } catch {
+      return "{}";
+    }
+  }
+
+  save(id: string, vaultJson: string): void {
+    const path = this.path(id);
+    writeFileSync(path, vaultJson, { mode: 0o600 });
+    chmodSync(path, 0o600);
+  }
+
+  sweep(maxAgeMs: number): void {
+    const now = Date.now();
+    for (const f of readdirSync(this.base)) {
+      const p = join(this.base, f);
+      try {
+        if (now - statSync(p).mtimeMs > maxAgeMs) rmSync(p);
+      } catch {}
+    }
+  }
+}
+
+class RuntimeRedactor implements Redactor {
+  private core: Core;
+  private store: VaultStore;
+
+  constructor(core: Core, baseDir: string) {
+    this.core = core;
+    this.store = new VaultStore(baseDir);
+  }
+
+  redactInbound(sessionId: string, text: string, policyJson: string): { text: string; stats: Record<string, number> } {
+    const prior = this.store.load(sessionId);
+    const out = JSON.parse(this.core.redact(text, policyJson, prior));
+    this.store.save(sessionId, out.vault_json);
+    return { text: out.redacted_text, stats: JSON.parse(out.stats_json) };
+  }
+
+  restoreOutbound(sessionId: string, text: string): string {
+    try {
+      return this.core.restore(text, this.store.load(sessionId));
+    } catch {
+      return text;
+    }
+  }
+
+  sweep(maxAgeMs = 24 * 3600 * 1000): void {
+    this.store.sweep(maxAgeMs);
+  }
+}
+
+function loadCore() {
+  const wasm = require("../../../pkg/pii_core.js");
+  return {
+    redact: (t: string, p: string, prior: string) => wasm.redact(t, p, prior),
+    restore: (t: string, v: string) => wasm.restore(t, v),
+  };
+}
 
 export function createProxyHandler(redactor: Redactor, upstream: Upstream) {
   return async function handle(body: any): Promise<any> {
@@ -38,7 +125,7 @@ export function createProxyHandler(redactor: Redactor, upstream: Upstream) {
 }
 
 export function startServer(port: number) {
-  const redactor = new Redactor(loadCore(), process.env.PII_VAULT_DIR ?? DEFAULT_VAULT_DIR);
+  const redactor = new RuntimeRedactor(loadCore(), process.env.PII_VAULT_DIR ?? DEFAULT_VAULT_DIR);
   redactor.sweep();
 
   const server = createServer(async (req, res) => {
@@ -290,4 +377,10 @@ function splitPartialTokenTail(text: string): { safe: string; tail: string } {
   if (!/^\[[A-Z0-9_]*$/.test(candidate)) return { safe: text, tail: "" };
 
   return { safe: text.slice(0, open), tail: candidate };
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PII_PROXY_PORT ?? 8788);
+  startServer(port);
+  process.stderr.write(`PII redactor proxy listening on http://127.0.0.1:${port} (upstream: ${process.env.PII_UPSTREAM_BASE_URL ?? DEFAULT_UPSTREAM_BASE_URL})\n`);
 }
