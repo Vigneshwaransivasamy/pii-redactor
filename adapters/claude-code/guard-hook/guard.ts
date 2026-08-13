@@ -16,14 +16,22 @@ export function evaluate(core: Core, stdinJson: string): { block: boolean; messa
   return { block: false };
 }
 
+export function runGuard(stdinJson: string, core: Core): { exitCode: number; stderr?: string } {
+  try {
+    const r = evaluate(core, stdinJson);
+    if (r.block) return { exitCode: 2, stderr: r.message };
+    return { exitCode: 0 };
+  } catch {
+    // fail-closed: any error (malformed stdin, core throw) blocks the prompt; never echo raw input/PII
+    return { exitCode: 2, stderr: "PII guard error — blocking prompt (fail-closed)" };
+  }
+}
+
 export function main(): void {
   const input = readFileSync(0, "utf8");
-  const r = evaluate(loadCore(), input);
-  if (r.block) {
-    process.stderr.write(r.message ?? "");
-    process.exit(2);
-  }
-  process.exit(0);
+  const r = runGuard(input, loadCore());
+  if (r.stderr) process.stderr.write(r.stderr);
+  process.exit(r.exitCode);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -20,9 +20,15 @@ export default function (pi: any) {
   });
   pi.on("message_end", async (e: any, ctx: any) => {
     if (e.message?.role !== "assistant") return;
-    const content = typeof e.message.content === "string" ? e.message.content : JSON.stringify(e.message.content);
-    const restored = redactor.restoreOutbound(ctx.sessionId, content);
-    return { message: { ...e.message, content: typeof e.message.content === "string" ? restored : e.message.content } };
+    const content = e.message.content;
+    const restored = typeof content === "string"
+      ? redactor.restoreOutbound(ctx.sessionId, content)
+      : Array.isArray(content)
+        ? content.map((block: any) => block?.type === "text" && typeof block.text === "string"
+          ? { ...block, text: redactor.restoreOutbound(ctx.sessionId, block.text) }
+          : block)
+        : content;
+    return { message: { ...e.message, content: restored } };
   });
   pi.on("session_shutdown", async (_e: any, ctx: any) => { redactor?.endSession(ctx.sessionId); });
 }
